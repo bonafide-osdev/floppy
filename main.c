@@ -3,12 +3,15 @@
 #include "locks.h"
 #include "dma.h"
 #include "diag.h"
+#include "vfs.h"
 
-static const u8 __attribute__((unused)) transferrate[5] = {2, 0, 1, 0, 3};
-static const u8 tracksize[5] = {9, 15, 9, 18, 18};   //not sure about the last ones...
-static const u8 gapsize[5] = {42, 42, 27, 27, 27};
+static const u8 __attribute__((unused)) transferrate[6] = {0, 2, 0, 1, 0, 3};
+static const u8 tracksize[6] = {0, 9, 15, 9, 18, 18};   //not sure about the last ones...
+static const u8 gapsize[6] = {0, 42, 42, 27, 27, 27};
 
 #define numheads 2		//assume double density
+
+static thread_num vfs;
 
 typedef struct{
 	u8 type;
@@ -115,15 +118,32 @@ static void read(bool head, u8 cyl, u8 sect){
 	floppy_outb(0xff);
 }
 
+static void write(bool head, u8 cyl, u8 sect){
+	floppy_outb(0x65);
+	floppy_outb(currfloppy | (head << 2));
+	floppy_outb(cyl);
+	floppy_outb(head);
+	floppy_outb(sect);
+	
+	floppy_outb(2);  //512
+	floppy_outb(tracksize[floppys[currfloppy].type]);
+	floppy_outb(gapsize[floppys[currfloppy].type]);
+	floppy_outb(0xff);
+}
+
+static void floppy_change(u8 drive){
+	detectfs_request floppyrequest;
+	floppyrequest.device_handler	= who_am_i();
+	floppyrequest.readcode	= drive;
+	floppyrequest.writecode	= drive + 4;
+			
+	send_ipc(vfs, 0xff, &floppyrequest, sizeof(detectfs_request), NULL, 0);
+}
+
 void entry(void){
 	set_ipc_name("DISK-FLOPPY");
-
-	grab_ioports(0x3F0, 8);
-	//grab_ioports(0x370, 8); //secondary address, currently unused
 	
-	printf("reseting..\n");
-	
-	fdreset();
+	vfs = get_vfs();
 	
 	grab_ioports(0x70, 2);
 	
@@ -132,10 +152,26 @@ void entry(void){
 	
 	release_ioports(0x70, 2);
 	
+	if(temp == 0){	
+		printf("Floppy: No floppys found\n");
+		return;
+	}
+	
 	floppys[0].type = (temp >> 4) & 0xF;
 	floppys[1].type = temp & 0xF;
 	
-	///////////////////////////////////////////////////////////////////
+	grab_ioports(0x3F0, 8);
+	//grab_ioports(0x370, 8); //secondary address, currently unused
+	
+	fdreset();
+	
+	if(floppys[0].type != 0){
+		floppy_change(0);
+	}
+	if(floppys[1].type != 0){
+		floppy_change(1);
+	}
+	
 	u32 code;
 	thread_num sender;
 	u32 lba;
@@ -159,7 +195,7 @@ void entry(void){
 			
 			read(head, cylinder, sector);
 			
-			while(!is_dma_finished(floppydma));		//wait for transfer to end
+			wait_for_dma(floppydma);		//wait for transfer to end
 			
 			send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
 			
@@ -168,10 +204,32 @@ void entry(void){
 			stopmotor(code);
 			
 		}else if(code >= 4 && code < 8){		//write command
-			printf("Floppy: Timmy is too lazy to teach me how to write");
+			startmotor(code-4);
+			
+			sector = (lba % tracksize[floppys[currfloppy].type])+1;
+			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
+			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
+			
+			dma_area floppydma = create_dma_area(512);
+			
+			receive_ipc_from(sender, NULL, floppydma.buffer, 512, NULL, 0);
+			
+			recalibrate();
+			seek(head, cylinder);
+			
+			start_dma(floppydma, 2, 0x54, 512);
+			
+			write(head, cylinder, sector);
+			
+			wait_for_dma(floppydma);		//wait for transfer to end
+			
+			send_ipc(sender, 1, NULL, 0, NULL, 0);
+			
+			destroy_dma_area(floppydma);
+			
+			stopmotor(code);
 		}else{
 			printf("Floppy: Unknown IPC code (0x%x) from %i\n", (int)code, (int)sender.pid);
 		}
-		
 	}
 }
