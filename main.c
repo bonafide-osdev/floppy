@@ -173,8 +173,5 @@ void entry(void){
 			printf("Floppy: Unknown IPC code (0x%x) from %i\n", (int)code, (int)sender.pid);
 		}
 		
-		i_give_up();
 	}
-	
-	while(1) i_give_up();
 }
