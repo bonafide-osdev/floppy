@@ -1,3 +1,13 @@
+/*******************************************************************
+ ** A floppy driver (read only) designed for bfos                 **
+ **                                                               **
+ ** Contains 2 hacks, due to buggy DMA code (nick's fault), and   **
+ ** other other DMA issues (my fault).                            **
+ ** Works fine, but slowly                                        **
+ **                                                               **
+ ** By John Hawthorn                                              **
+ *******************************************************************/
+
 #include "io.h"
 #include "os.h"
 #include "locks.h"
@@ -46,8 +56,8 @@ static bool floppy_outb(u8 output) {
 			outportb(0x3F5, output);
 			return true;
 		}
-		thread_sleep(10);
-		//i_give_up();i_give_up();
+		//thread_sleep(10);
+		i_give_up();///i_give_up();
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
@@ -59,7 +69,8 @@ static u8 floppy_inb(void){
 			thread_sleep(10);
 			return inportb(0x3f5);
 		}
-		thread_sleep(10);
+		//thread_sleep(10);
+		i_give_up();
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot recieve\n");
 	return 0xff;
@@ -99,8 +110,8 @@ static void fdreset(void){
 	
 	fd_configure();
 	
-	floppy_outb(0x03);i_give_up();
-	floppy_outb(0xdf);i_give_up();
+	floppy_outb(0x03);//i_give_up();
+	floppy_outb(0xdf);//i_give_up();
 	floppy_outb(0x02);i_give_up();
 }
 
@@ -133,7 +144,7 @@ static bool recalibrate(void){
 				dprintf("Recalibrate failed, STO=0x%x\n", ST0);
 				return false;
 			}
-			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+			i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();
 			getinterupt_status();
 		}
 	}
@@ -155,7 +166,7 @@ static bool seek(bool head, u8 cyl){
 				dprintf("Seek failed, STO=0x%x\n", ST0);
 				return false;
 			}
-			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+			i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();
 			getinterupt_status();
 		}
 	}
@@ -206,7 +217,8 @@ static void floppy_change(u8 drive){
 }
 
 
-static void floppy_check_thread(void){
+// (not started since svn r453: the motor stays on, and changes aren't looked for)
+__attribute__((unused)) static void floppy_check_thread(void){
 	if(floppys[0].type != 0){
 		floppy_change(0);
 	}
@@ -270,13 +282,17 @@ void entry(void){
 	
 	i_give_up();i_give_up();i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
 	
-	create_thread(&floppy_check_thread, 1024, NULL);
+	//create_thread(&floppy_check_thread, 1024, NULL);
 	
 
 	
 	u32 code;
 	thread_num sender;
 	struct block_request request;
+	
+	if(floppys[0].type != 0){
+		floppy_change(0);
+	}
 	
 	u8 sector, cylinder, head;
 	while(1){
@@ -297,7 +313,7 @@ void entry(void){
 			
 			if(!(floppys[drive].motoron)){
 				startmotor(drive);
-				i_give_up();i_give_up();i_give_up();i_give_up();
+				i_give_up();//i_give_up();i_give_up();i_give_up();
 			}
 			
 			
