@@ -163,8 +163,12 @@ static void read(bool head, u8 cyl, u8 sect){
 	floppy_outb(tracksize[floppys[currfloppy].type]);
 	floppy_outb(gapsize[floppys[currfloppy].type]);
 	floppy_outb(0xff);
+
+	dprintf("read: waiting for irq...\n");
 	
 	wait_for_irq(6);
+
+	dprintf("read: irq recieved...\n");
 }
 
 static void write(bool head, u8 cyl, u8 sect){
@@ -240,6 +244,7 @@ void entry(void){
 			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
 			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
 			
+			dprintf("Floppy: seeking...\n");	
 			
 			recalibrate();
 			seek(head, cylinder);
@@ -247,15 +252,21 @@ void entry(void){
 			dma_area floppydma = create_dma_area(512);
 			
 			start_dma(floppydma, 2, 0x56, 512);
-			
+
+			dprintf("Floppy: reading...\n");			
+
 			read(head, cylinder, sector);
 				
+			dprintf("Floppy: read...\n");	
+
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
 			char *floppy_buffer = (char *) malloc(512);
 			
 			memcpy(floppy_buffer, floppydma.buffer, 512);
-			
+
+			dprintf("Floppy: sending buffer...\n");
+	
 			send_ipc(sender, 1, floppy_buffer, 512, NULL, 0);
 			free(floppy_buffer);
 			
