@@ -251,9 +251,9 @@ void entry(void){
 
 			dma_area floppydma = create_dma_area(512);
 			
-			start_dma(floppydma, 2, 0x56, 512);
+			dprintf("Floppy: reading...\n");
 
-			dprintf("Floppy: reading...\n");			
+			start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
 
 			read(head, cylinder, sector);
 				
