@@ -19,6 +19,7 @@ static thread_num mainfloppy;
 
 typedef struct{
 	u8 type;
+	u32 did;
 	u8 currcyl;
 	bool needcalibrate;
 	bool motoron;
@@ -175,12 +176,15 @@ static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 }
 
 static void floppy_change(u8 drive){
-	detectfs_request floppyrequest;
+	drivereg_request floppyrequest;
 	floppyrequest.device_handler = mainfloppy;
-	floppyrequest.readcode	= drive;
+	floppyrequest.readcode = drive;
 	floppyrequest.writecode	= drive + 4;
-			
-	send_ipc(vfs, 0xff, &floppyrequest, sizeof(detectfs_request), NULL, 0);
+	floppyrequest.did = (drive << 4);
+	
+	send_ipc(vfs, CODE_vfs_add_drive, &floppyrequest, sizeof(drivereg_request), NULL, 0);
+	
+	send_ipc(vfs, CODE_vfs_detect_fs, &floppyrequest.did, 4, NULL, 0);
 }
 
 
@@ -246,7 +250,7 @@ void entry(void){
 	
 	fdreset();
 	
-	i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+	i_give_up();i_give_up();i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
 	
 	create_thread(&floppy_check_thread, 1024, NULL);
 	
