@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "malloc.h"
 #include "string.h"
+#include "threads.h"
 
 static const u8 __attribute__((unused)) transferrate[6] = {0, 2, 0, 1, 0, 3};
 static const u8 tracksize[6] = {0, 9, 15, 9, 18, 18};   //not sure about the last ones...
@@ -14,12 +15,14 @@ static const u8 gapsize[6] = {0, 42, 42, 27, 27, 27};
 #define numheads 2		//assume double density
 
 static thread_num vfs;
+static thread_num mainfloppy;
 
 typedef struct{
 	u8 type;
 	u8 currcyl;
 	bool needcalibrate;
 	bool motoron;
+	u8 motoroffdelay;
 } floppy_t;
 
 static u8 currfloppy;
@@ -30,7 +33,8 @@ static u8 __attribute__((unused)) ST1;
 static u8 __attribute__((unused)) ST2;
 
 // some systems support four
-static floppy_t floppys[2];
+// The controller has 4 drives (the CMOS only reports the first 2)
+static floppy_t floppys[4];
 
 static bool floppy_outb(u8 output) {
 	for(int x = 0; x < 50; x++) {
@@ -44,12 +48,12 @@ static bool floppy_outb(u8 output) {
 	return false;
 }
 
-static u8 floppy_inb(void) {
+/*u8 floppy_inb() {
 	while(!(inportb(0x3F4) & 0x80)) i_give_up();
 	return inportb(0x3F5);
-}
+}*/
 
-static u8 __attribute__((unused)) floppy_result(void){
+static u8 floppy_inb(void){
 	for(int x = 0; x < 50; x++){
 		if(inportb(0x3f4) & 0xc0){
 			i_give_up();i_give_up();
@@ -164,11 +168,11 @@ static void read(bool head, u8 cyl, u8 sect){
 	floppy_outb(gapsize[floppys[currfloppy].type]);
 	floppy_outb(0xff);
 
-	dprintf("read: waiting for irq...\n");
+	//dprintf("read: waiting for irq...\n");
 	
 	wait_for_irq(6);
 
-	dprintf("read: irq recieved...\n");
+	//dprintf("read: irq recieved...\n");
 }
 
 static void write(bool head, u8 cyl, u8 sect){
@@ -182,21 +186,54 @@ static void write(bool head, u8 cyl, u8 sect){
 	floppy_outb(tracksize[floppys[currfloppy].type]);
 	floppy_outb(gapsize[floppys[currfloppy].type]);
 	floppy_outb(0xff);
+	
+	wait_for_irq(6);
 }
 
 static void floppy_change(u8 drive){
 	detectfs_request floppyrequest;
-	floppyrequest.device_handler	= who_am_i();
+	floppyrequest.device_handler = mainfloppy;
 	floppyrequest.readcode	= drive;
 	floppyrequest.writecode	= drive + 4;
 			
 	send_ipc(vfs, 0xff, &floppyrequest, sizeof(detectfs_request), NULL, 0);
 }
 
+
+static void floppy_check_thread(void){
+	if(floppys[0].type != 0){
+		floppy_change(0);
+	}
+	if(floppys[1].type != 0){
+		floppy_change(1);
+	}
+	while(1){
+		thread_sleep(100);  //make this larger later
+		dprintf("floppy: 1 secs up\n");
+		
+		for(int i = 0; i < 2; i++){
+			if(floppys[i].motoroffdelay){
+				floppys[i].motoroffdelay--;
+			}else if(floppys[i].motoron){
+				printf("stopping motor");
+				stopmotor(i);
+			}
+		}
+		
+		if(inportb(0x3f7) & 0x80){
+			//i don't know how to figure out what floppy changed
+			dprintf("floppy change!\n");
+			floppy_change(0);
+		}
+	}
+}
+
+
 void entry(void){
 	set_ipc_name("DISK-FLOPPY");
 	
 	vfs = get_vfs();
+	mainfloppy = who_am_i();
 	
 	grab_ioports(0x70, 2);
 	
@@ -220,12 +257,9 @@ void entry(void){
 	
 	i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
 	
-	if(floppys[0].type != 0){
-		floppy_change(0);
-	}
-	//if(floppys[1].type != 0){
-	//	floppy_change(1);
-	//}
+	create_thread(&floppy_check_thread, 1024, NULL);
+	
+
 	
 	u32 code;
 	thread_num sender;
@@ -236,6 +270,8 @@ void entry(void){
 		receive_ipc(&sender, &code, &lba, 4, NULL, 0);
 		
 		if(code < 4){		//read command
+			floppys[code].motoroffdelay = 0xff;
+			
 			startmotor(code);
 
 			
@@ -244,20 +280,20 @@ void entry(void){
 			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
 			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
 			
-			dprintf("Floppy: seeking...\n");	
+//			dprintf("Floppy: seeking...\n");	
 			
 			recalibrate();
 			seek(head, cylinder);
 
 			dma_area floppydma = create_dma_area(512);
 			
-			dprintf("Floppy: reading...\n");
+//			dprintf("Floppy: reading...\n");
 
 			start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
 
 			read(head, cylinder, sector);
 				
-			dprintf("Floppy: read...\n");	
+//			dprintf("Floppy: read...\n");	
 
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
@@ -265,14 +301,15 @@ void entry(void){
 			
 			memcpy(floppy_buffer, floppydma.buffer, 512);
 
-			dprintf("Floppy: sending buffer...\n");
+//			dprintf("Floppy: sending buffer...\n");
 	
 			send_ipc(sender, 1, floppy_buffer, 512, NULL, 0);
 			free(floppy_buffer);
 			
 			destroy_dma_area(floppydma);
 			
-			stopmotor(code);
+			floppys[code].motoroffdelay = 3;   //give 3 seconds delay
+			//stopmotor(code);
 			
 		}else if(code >= 4 && code < 8){		//write command
 			startmotor(code-4);
