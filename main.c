@@ -57,7 +57,7 @@ static bool floppy_outb(u8 output) {
 			return true;
 		}
 		//thread_sleep(10);
-		i_give_up();///i_give_up();
+		yield();///yield();
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
@@ -70,7 +70,7 @@ static u8 floppy_inb(void){
 			return inportb(0x3f5);
 		}
 		//thread_sleep(10);
-		i_give_up();
+		yield();
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot recieve\n");
 	return 0xff;
@@ -110,13 +110,13 @@ static void fdreset(void){
 	
 	fd_configure();
 	
-	floppy_outb(0x03);//i_give_up();
-	floppy_outb(0xdf);//i_give_up();
-	floppy_outb(0x02);i_give_up();
+	floppy_outb(0x03);//yield();
+	floppy_outb(0xdf);//yield();
+	floppy_outb(0x02);yield();
 }
 
 static void startmotor(u8 drive){
-	//while((inportb(0x3f4) & 0xc0) == 0x80) i_give_up();
+	//while((inportb(0x3f4) & 0xc0) == 0x80) yield();
 	currfloppy = drive;
 	//start motor and select drive
 	floppys[drive].motoron = true;
@@ -144,7 +144,7 @@ static bool recalibrate(void){
 				dprintf("Recalibrate failed, STO=0x%x\n", ST0);
 				return false;
 			}
-			i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();
+			yield();//yield();yield();yield();yield();
 			getinterupt_status();
 		}
 	}
@@ -166,7 +166,7 @@ static bool seek(bool head, u8 cyl){
 				dprintf("Seek failed, STO=0x%x\n", ST0);
 				return false;
 			}
-			i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();
+			yield();//yield();yield();yield();yield();
 			getinterupt_status();
 		}
 	}
@@ -280,7 +280,7 @@ void entry(void){
 	
 	fdreset();
 	
-	i_give_up();i_give_up();i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+	yield();yield();yield();//yield();yield();yield();yield();yield();
 	
 	//create_thread(&floppy_check_thread, 1024, NULL);
 	
@@ -313,7 +313,7 @@ void entry(void){
 			
 			if(!(floppys[drive].motoron)){
 				startmotor(drive);
-				i_give_up();//i_give_up();i_give_up();i_give_up();
+				yield();//yield();yield();yield();
 			}
 			
 			
