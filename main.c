@@ -121,9 +121,6 @@ void entry(void){
 	grab_ioports(0x3F0, 8);
 	//grab_ioports(0x370, 8); //secondary address, currently unused
 	
-	i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
-	i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
-	
 	printf("reseting..\n");
 	
 	fdreset();
