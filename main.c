@@ -41,7 +41,7 @@ static floppy_t floppys[4];
 
 static bool floppy_outb(u8 output) {
 	for(int x = 0; x < 50; x++) {
-		if((inportb(0x3F4) & (128 | 64)) >= 128) {
+		if((inportb(0x3F4) & 0xc0) == 0x80) {
 			thread_sleep(10);
 			outportb(0x3F5, output);
 			return true;
@@ -55,7 +55,7 @@ static bool floppy_outb(u8 output) {
 
 static u8 floppy_inb(void){
 	for(int x = 0; x < 50; x++){
-		if(inportb(0x3f4) & 0xc0){
+		if((inportb(0x3f4) & 0xd0) == 0xd0){
 			thread_sleep(10);
 			return inportb(0x3f5);
 		}
@@ -80,12 +80,22 @@ static void fd_configure(void){
 }
 		
 static void fdreset(void){
+	for(int i = 0; i < 2; i++){
+		floppys[i].motoron = false;
+		floppys[i].needcalibrate = true;
+		floppys[i].currcyl = 0xff;
+	}
+	
 	DOR = 0x0c;
 	outportb(0x3f2, 0x08);
 	outportb(0x3f2, DOR);
 	wait_for_irq(6);
 	
-	getinterupt_status();getinterupt_status();getinterupt_status();getinterupt_status();
+	for(int i = 0; i < 4; i++){
+		floppy_outb(0x08);
+		floppy_inb();
+		floppy_inb();
+	}
 	
 	fd_configure();
 	
@@ -104,7 +114,7 @@ static void startmotor(u8 drive){
 }
 
 static void stopmotor(u8 drive){
-	DOR = (DOR & ~(drive | (0x10 << (drive))));
+	DOR = (DOR & ~(0x3 | (0x10 << (drive))));
 	floppys[drive].motoron = false;
 	outportb(0x3f2, DOR);
 	currfloppy = 0xFF;
@@ -181,6 +191,9 @@ static void floppy_change(u8 drive){
 		u32 olddid = floppys[drive].did;	// (the VFS reads 4 bytes)
 		send_ipc(vfs, CODE_vfs_remove_drive, &olddid, 4, NULL, 0);
 	}
+	
+	floppys[drive].needcalibrate = true;
+	floppys[drive].currcyl = 0xff;
 	
 	drivereg_request floppyrequest;
 	floppyrequest.device_handler = mainfloppy;
@@ -269,6 +282,11 @@ void entry(void){
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
 		
+		// WARNING: hack
+		fdreset();	//HUGE hack
+		// fix this SOON
+		// yuck yuck yuck
+		
 		if(code == CODE_disk_read){		//read command
 			u32 drive = request.did >> 4;
 			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0){
@@ -277,24 +295,32 @@ void entry(void){
 			}
 			floppys[drive].inuse = true;
 			
-			startmotor(drive);
-			
-			i_give_up();i_give_up();i_give_up();i_give_up();
+			if(!(floppys[drive].motoron)){
+				startmotor(drive);
+				i_give_up();i_give_up();i_give_up();i_give_up();
+			}
 			
 			
 			sector = (request.sector % tracksize[floppys[currfloppy].type])+1;
 			cylinder = (request.sector / tracksize[floppys[currfloppy].type]) / numheads;
 			head = (request.sector / tracksize[floppys[currfloppy].type]) % numheads;
 			
-			recalibrate();
-			seek(head, cylinder);
-
+			if(floppys[drive].needcalibrate){
+				recalibrate();
+			}
+			
+			if(floppys[drive].currcyl != cylinder){
+				seek(head, cylinder);
+			}
+			
+			outportb(0x3f7, 0);
+			
 			dma_area floppydma = create_dma_area(512);
-
+			
 			start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
-
+			
 			doreadwrite(0, head, cylinder, sector);
-
+			
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
 			send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
