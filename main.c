@@ -4,6 +4,8 @@
 #include "dma.h"
 #include "diag.h"
 #include "vfs.h"
+#include "malloc.h"
+#include "string.h"
 
 static const u8 __attribute__((unused)) transferrate[6] = {0, 2, 0, 1, 0, 3};
 static const u8 tracksize[6] = {0, 9, 15, 9, 18, 18};   //not sure about the last ones...
@@ -38,7 +40,7 @@ static bool floppy_outb(u8 output) {
 		}
 		i_give_up();
 	}
-	//printf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
+	printf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
 }
 
@@ -72,7 +74,7 @@ static void startmotor(u8 drive){
 	DOR = (DOR | (0x10 << drive) | drive);
 	outportb(0x3f2, DOR);
 	
-	i_give_up();	//probably need more delay
+	i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
 	
 }
 
@@ -102,7 +104,7 @@ static bool seek(bool head, u8 cyl){
 	
 	getinterupt_status();
 	
-	return (floppys[currfloppy].currcyl == 0);
+	return (floppys[currfloppy].currcyl == cyl);
 }
 
 static void read(bool head, u8 cyl, u8 sect){
@@ -165,12 +167,14 @@ void entry(void){
 	
 	fdreset();
 	
+	i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+	
 	if(floppys[0].type != 0){
 		floppy_change(0);
 	}
-	if(floppys[1].type != 0){
-		floppy_change(1);
-	}
+	//if(floppys[1].type != 0){
+	//	floppy_change(1);
+	//}
 	
 	u32 code;
 	thread_num sender;
@@ -182,22 +186,31 @@ void entry(void){
 		
 		if(code < 4){		//read command
 			startmotor(code);
+
+			
 			
 			sector = (lba % tracksize[floppys[currfloppy].type])+1;
 			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
 			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
 			
+			
 			recalibrate();
 			seek(head, cylinder);
-			
+
 			dma_area floppydma = create_dma_area(512);
+			
 			start_dma(floppydma, 2, 0x56, 512);
 			
 			read(head, cylinder, sector);
-			
+					
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
-			send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
+			char *floppy_buffer = (char *) malloc(512);
+			
+			memcpy(floppy_buffer, floppydma.buffer, 512);
+			
+			send_ipc(sender, 1, floppy_buffer, 512, NULL, 0);
+			free(floppy_buffer);
 			
 			destroy_dma_area(floppydma);
 			
@@ -229,7 +242,9 @@ void entry(void){
 			
 			stopmotor(code);
 		}else{
-			printf("Floppy: Unknown IPC code (0x%x) from %i\n", (int)code, (int)sender.pid);
+			char dumb_name[16];
+			get_thread_name(sender, dumb_name, sizeof(dumb_name));
+			printf("Floppy: Unknown IPC code (0x%x) from %s\n", (int)code, dumb_name);
 		}
 	}
 }
