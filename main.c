@@ -7,6 +7,7 @@
 #include "malloc.h"
 #include "string.h"
 #include "threads.h"
+#include "block.h"
 
 static const u8 __attribute__((unused)) transferrate[6] = {0, 2, 0, 1, 0, 3};
 static const u8 tracksize[6] = {0, 9, 15, 9, 18, 18};   //not sure about the last ones...
@@ -19,7 +20,7 @@ static thread_num mainfloppy;
 
 typedef struct{
 	u8 type;
-	u32 did;
+	u16 did;
 	u8 currcyl;
 	bool needcalibrate;
 	bool motoron;
@@ -176,14 +177,18 @@ static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 }
 
 static void floppy_change(u8 drive){
+	if(floppys[drive].did != 0xffff){
+		u32 olddid = floppys[drive].did;	// (the VFS reads 4 bytes)
+		send_ipc(vfs, CODE_vfs_remove_drive, &olddid, 4, NULL, 0);
+	}
+	
 	drivereg_request floppyrequest;
 	floppyrequest.device_handler = mainfloppy;
-	floppyrequest.readcode = drive;
-	floppyrequest.writecode	= drive + 4;
 	floppyrequest.did = (drive << 4);
 	
 	send_ipc(vfs, CODE_vfs_add_drive, &floppyrequest, sizeof(drivereg_request), NULL, 0);
 	
+	floppys[drive].did = floppyrequest.did;
 	send_ipc(vfs, CODE_vfs_detect_fs, &floppyrequest.did, 4, NULL, 0);
 }
 
@@ -209,10 +214,8 @@ static void floppy_check_thread(void){
 					stopmotor(i);
 				}else{
 					//the floppy shouldn't be in use
-				
 					startmotor(i);
 					if(inportb(0x3f7) & 0x80){
-						//i don't know how to figure out what floppy changed
 						dprintf("floppy change, drive %i\n", i);
 						//floppy_change(0);
 					}
@@ -243,7 +246,9 @@ void entry(void){
 	}
 	
 	floppys[0].type = (temp >> 4) & 0xF;
+	floppys[0].did = 0xffff;
 	floppys[1].type = temp & 0xF;
+	floppys[1].did = 0xffff;
 	
 	grab_ioports(0x3F0, 8);
 	//grab_ioports(0x370, 8); //secondary address, currently unused
@@ -258,22 +263,28 @@ void entry(void){
 	
 	u32 code;
 	thread_num sender;
-	u32 lba;
+	struct block_request request;
 	
 	u8 sector, cylinder, head;
 	while(1){
-		receive_ipc(&sender, &code, &lba, 4, NULL, 0);
+		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
 		
-		if(code < 4){		//read command
-			floppys[code].inuse = true;
+		if(code == CODE_disk_read){		//read command
+			u32 drive = request.did >> 4;
+			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0){
+				send_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
+				continue;
+			}
+			floppys[drive].inuse = true;
 			
-			startmotor(code);
+			startmotor(drive);
+			
 			i_give_up();i_give_up();i_give_up();i_give_up();
 			
 			
-			sector = (lba % tracksize[floppys[currfloppy].type])+1;
-			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
-			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
+			sector = (request.sector % tracksize[floppys[currfloppy].type])+1;
+			cylinder = (request.sector / tracksize[floppys[currfloppy].type]) / numheads;
+			head = (request.sector / tracksize[floppys[currfloppy].type]) % numheads;
 			
 			recalibrate();
 			seek(head, cylinder);
@@ -290,10 +301,14 @@ void entry(void){
 			
 			destroy_dma_area(floppydma);
 			
-			floppys[code].motoroffdelay = 3;   //give 3 seconds delay
-			floppys[code].inuse = false;
+			floppys[drive].motoroffdelay = 3;   //give 3 seconds delay
+			floppys[drive].inuse = false;
 			
-		}else if(code >= 4 && code < 8){		//write command
+		}else if(code == CODE_disk_write){		//write command
+		
+			dprintf("write not done!\n");
+			send_ipc(sender, 0, NULL, 0, NULL, 0);	// (so the writer doesn't wait for ever)
+		/*
 			startmotor(code-4);
 			
 			sector = (lba % tracksize[floppys[currfloppy].type])+1;
@@ -317,7 +332,7 @@ void entry(void){
 			
 			destroy_dma_area(floppydma);
 			
-			stopmotor(code);
+			stopmotor(code);*/
 		}else{
 			char dumb_name[16];
 			get_thread_name(sender, dumb_name, sizeof(dumb_name));
