@@ -40,7 +40,7 @@ static bool floppy_outb(u8 output) {
 		}
 		i_give_up();i_give_up();
 	}
-	printf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
+	dprintf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
 }
 
@@ -56,7 +56,7 @@ static u8 __attribute__((unused)) floppy_result(void){
 			return inportb(0x3f5);
 		}
 	}
-	printf("\n***FLOPPY ERROR***\ncannot recieve\n");
+	dprintf("\n***FLOPPY ERROR***\ncannot recieve\n");
 	return 0xff;
 } 
 
@@ -119,7 +119,7 @@ static bool recalibrate(void){
 		
 		while(!(ST0 & 0x20)){
 			if(ST0 & 0x10){
-				printf("Recalibrate failed, STO=0x%x\n", ST0);
+				dprintf("Recalibrate failed, STO=0x%x\n", ST0);
 				return false;
 			}
 			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
@@ -141,7 +141,7 @@ static bool seek(bool head, u8 cyl){
 				
 		while(!(ST0 & 0x20)){
 			if(ST0 & 0x10){
-				printf("Seek failed, STO=0x%x\n", ST0);
+				dprintf("Seek failed, STO=0x%x\n", ST0);
 				return false;
 			}
 			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
@@ -202,7 +202,7 @@ void entry(void){
 	release_ioports(0x70, 2);
 	
 	if(temp == 0){	
-		printf("Floppy: No floppys found\n");
+		dprintf("Floppy: No floppys found\n");
 		return;
 	}
 	
@@ -291,7 +291,7 @@ void entry(void){
 		}else{
 			char dumb_name[16];
 			get_thread_name(sender, dumb_name, sizeof(dumb_name));
-			printf("Floppy: Unknown IPC code (0x%x) from %s\n", (int)code, dumb_name);
+			dprintf("Floppy: Unknown IPC code (0x%x) from %s\n", (int)code, dumb_name);
 		}
 	}
 }
