@@ -22,6 +22,7 @@ typedef struct{
 	u8 currcyl;
 	bool needcalibrate;
 	bool motoron;
+	bool inuse;
 	u8 motoroffdelay;
 } floppy_t;
 
@@ -39,26 +40,24 @@ static floppy_t floppys[4];
 static bool floppy_outb(u8 output) {
 	for(int x = 0; x < 50; x++) {
 		if((inportb(0x3F4) & (128 | 64)) >= 128) {
+			thread_sleep(10);
 			outportb(0x3F5, output);
 			return true;
 		}
-		i_give_up();i_give_up();
+		thread_sleep(10);
+		//i_give_up();i_give_up();
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
 }
 
-/*u8 floppy_inb() {
-	while(!(inportb(0x3F4) & 0x80)) i_give_up();
-	return inportb(0x3F5);
-}*/
-
 static u8 floppy_inb(void){
 	for(int x = 0; x < 50; x++){
 		if(inportb(0x3f4) & 0xc0){
-			i_give_up();i_give_up();
+			thread_sleep(10);
 			return inportb(0x3f5);
 		}
+		thread_sleep(10);
 	}
 	dprintf("\n***FLOPPY ERROR***\ncannot recieve\n");
 	return 0xff;
@@ -100,9 +99,6 @@ static void startmotor(u8 drive){
 	floppys[drive].motoron = true;
 	DOR = (DOR | (0x10 << drive) | drive);
 	outportb(0x3f2, DOR);
-	
-	i_give_up();//i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
-	
 }
 
 static void stopmotor(u8 drive){
@@ -110,7 +106,6 @@ static void stopmotor(u8 drive){
 	floppys[drive].motoron = false;
 	outportb(0x3f2, DOR);
 	currfloppy = 0xFF;
-	i_give_up();
 }
 
 static bool recalibrate(void){
@@ -156,8 +151,12 @@ static bool seek(bool head, u8 cyl){
 	return true;
 }
 
-static void read(bool head, u8 cyl, u8 sect){
-	floppy_outb(0x66);
+static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
+	if(write){
+		floppy_outb(0x65);
+	}else{
+		floppy_outb(0x66);
+	}
 	floppy_outb(currfloppy | (head << 2));
 	floppy_outb(cyl);
 	floppy_outb(head);
@@ -173,21 +172,6 @@ static void read(bool head, u8 cyl, u8 sect){
 	wait_for_irq(6);
 
 	//dprintf("read: irq recieved...\n");
-}
-
-static void write(bool head, u8 cyl, u8 sect){
-	floppy_outb(0x65);
-	floppy_outb(currfloppy | (head << 2));
-	floppy_outb(cyl);
-	floppy_outb(head);
-	floppy_outb(sect);
-	
-	floppy_outb(2);  //512
-	floppy_outb(tracksize[floppys[currfloppy].type]);
-	floppy_outb(gapsize[floppys[currfloppy].type]);
-	floppy_outb(0xff);
-	
-	wait_for_irq(6);
 }
 
 static void floppy_change(u8 drive){
@@ -207,23 +191,30 @@ static void floppy_check_thread(void){
 	if(floppys[1].type != 0){
 		floppy_change(1);
 	}
+	
 	while(1){
 		thread_sleep(100);  //make this larger later
-		dprintf("floppy: 1 secs up\n");
+		//dprintf("floppy: 1 secs up\n");
 		
 		for(int i = 0; i < 2; i++){
-			if(floppys[i].motoroffdelay){
-				floppys[i].motoroffdelay--;
-			}else if(floppys[i].motoron){
-				printf("stopping motor");
-				stopmotor(i);
+			if((!(floppys[i].inuse)) && floppys[i].type){
+				if(floppys[i].motoroffdelay){
+					floppys[i].motoroffdelay--;
+				}else if(floppys[i].motoron){
+					dprintf("stopping motor\n");
+					stopmotor(i);
+				}else{
+					//the floppy shouldn't be in use
+				
+					startmotor(i);
+					if(inportb(0x3f7) & 0x80){
+						//i don't know how to figure out what floppy changed
+						dprintf("floppy change, drive %i\n", i);
+						//floppy_change(0);
+					}
+					stopmotor(i);
+				}
 			}
-		}
-		
-		if(inportb(0x3f7) & 0x80){
-			//i don't know how to figure out what floppy changed
-			dprintf("floppy change!\n");
-			floppy_change(0);
 		}
 	}
 }
@@ -270,46 +261,33 @@ void entry(void){
 		receive_ipc(&sender, &code, &lba, 4, NULL, 0);
 		
 		if(code < 4){		//read command
-			floppys[code].motoroffdelay = 0xff;
+			floppys[code].inuse = true;
 			
 			startmotor(code);
-
+			i_give_up();i_give_up();i_give_up();i_give_up();
 			
 			
 			sector = (lba % tracksize[floppys[currfloppy].type])+1;
 			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
 			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
 			
-//			dprintf("Floppy: seeking...\n");	
-			
 			recalibrate();
 			seek(head, cylinder);
 
 			dma_area floppydma = create_dma_area(512);
-			
-//			dprintf("Floppy: reading...\n");
 
 			start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
 
-			read(head, cylinder, sector);
-				
-//			dprintf("Floppy: read...\n");	
+			doreadwrite(0, head, cylinder, sector);
 
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
-			char *floppy_buffer = (char *) malloc(512);
-			
-			memcpy(floppy_buffer, floppydma.buffer, 512);
-
-//			dprintf("Floppy: sending buffer...\n");
-	
-			send_ipc(sender, 1, floppy_buffer, 512, NULL, 0);
-			free(floppy_buffer);
+			send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
 			
 			destroy_dma_area(floppydma);
 			
 			floppys[code].motoroffdelay = 3;   //give 3 seconds delay
-			//stopmotor(code);
+			floppys[code].inuse = false;
 			
 		}else if(code >= 4 && code < 8){		//write command
 			startmotor(code-4);
@@ -327,7 +305,7 @@ void entry(void){
 			
 			start_dma(floppydma, 2, 0x54, 512);
 			
-			write(head, cylinder, sector);
+			doreadwrite(1, head, cylinder, sector);
 			
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
