@@ -33,12 +33,12 @@ static u8 __attribute__((unused)) ST2;
 static floppy_t floppys[2];
 
 static bool floppy_outb(u8 output) {
-	for (int x = 0; x < 50; x++) {
-		if ((inportb(0x3F4) & (128 | 64)) >= 128) {
+	for(int x = 0; x < 50; x++) {
+		if((inportb(0x3F4) & (128 | 64)) >= 128) {
 			outportb(0x3F5, output);
 			return true;
 		}
-		i_give_up();
+		i_give_up();i_give_up();
 	}
 	printf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
 	return false;
@@ -49,17 +49,40 @@ static u8 floppy_inb(void) {
 	return inportb(0x3F5);
 }
 
+static u8 __attribute__((unused)) floppy_result(void){
+	for(int x = 0; x < 50; x++){
+		if(inportb(0x3f4) & 0xc0){
+			i_give_up();i_give_up();
+			return inportb(0x3f5);
+		}
+	}
+	printf("\n***FLOPPY ERROR***\ncannot recieve\n");
+	return 0xff;
+} 
+
 static void getinterupt_status(void){
 	floppy_outb(0x08);
 	ST0 = floppy_inb();
+	//printf("ST0 = 0x%x\n", ST0);
 	floppys[currfloppy].currcyl = floppy_inb();
 }
 
+static void fd_configure(void){
+	floppy_outb(0x13);//i have no idea about these
+	floppy_outb(0x00);   
+	floppy_outb(0x51);
+	floppy_outb(0x00);
+}
+		
 static void fdreset(void){
 	DOR = 0x0c;
-	outportb(0x3f2, 0x00);
+	outportb(0x3f2, 0x08);
 	outportb(0x3f2, DOR);
 	wait_for_irq(6);
+	
+	getinterupt_status();getinterupt_status();getinterupt_status();getinterupt_status();
+	
+	fd_configure();
 	
 	floppy_outb(0x03);i_give_up();
 	floppy_outb(0xdf);i_give_up();
@@ -86,25 +109,47 @@ static void stopmotor(u8 drive){
 	i_give_up();
 }
 
-static void recalibrate(void){
+static bool recalibrate(void){
 	floppys[currfloppy].currcyl = 0xFF;
 	while (floppys[currfloppy].currcyl != 0) {
 		floppy_outb(7);
 		floppy_outb(currfloppy);
-		//wait_for_irq(6);
+		
 		getinterupt_status();
+		
+		while(!(ST0 & 0x20)){
+			if(ST0 & 0x10){
+				printf("Recalibrate failed, STO=0x%x\n", ST0);
+				return false;
+			}
+			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+			getinterupt_status();
+		}
 	}
+	return true;
 }
 
 static bool seek(bool head, u8 cyl){
-	floppy_outb(0xf);
-	floppy_outb(currfloppy | (head << 3));
-	floppy_outb(cyl);
-	wait_for_irq(6);
+	while(floppys[currfloppy].currcyl != cyl){
+		
+		floppy_outb(0xf);
+		floppy_outb(currfloppy | (head << 3));
+		floppy_outb(cyl);
+		wait_for_irq(6);
+		
+		getinterupt_status();
+				
+		while(!(ST0 & 0x20)){
+			if(ST0 & 0x10){
+				printf("Seek failed, STO=0x%x\n", ST0);
+				return false;
+			}
+			i_give_up();i_give_up();i_give_up();i_give_up();i_give_up();
+			getinterupt_status();
+		}
+	}
 	
-	getinterupt_status();
-	
-	return (floppys[currfloppy].currcyl == cyl);
+	return true;
 }
 
 static void read(bool head, u8 cyl, u8 sect){
@@ -118,6 +163,8 @@ static void read(bool head, u8 cyl, u8 sect){
 	floppy_outb(tracksize[floppys[currfloppy].type]);
 	floppy_outb(gapsize[floppys[currfloppy].type]);
 	floppy_outb(0xff);
+	
+	wait_for_irq(6);
 }
 
 static void write(bool head, u8 cyl, u8 sect){
@@ -202,7 +249,7 @@ void entry(void){
 			start_dma(floppydma, 2, 0x56, 512);
 			
 			read(head, cylinder, sector);
-					
+				
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
 			char *floppy_buffer = (char *) malloc(512);
