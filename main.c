@@ -379,6 +379,7 @@ void entry(void){
 			char dumb_name[16];
 			get_thread_name(sender, dumb_name, sizeof(dumb_name));
 			dprintf("Floppy: Unknown IPC code (0x%x) from %s\n", (int)code, dumb_name);
+			send_ipc(sender, 0, NULL, 0, NULL, 0);
 		}
 	}
 }
