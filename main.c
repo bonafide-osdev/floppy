@@ -13,7 +13,7 @@
 #include "locks.h"
 #include "dma.h"
 #include "diag.h"
-#include "uvfs.h"
+#include "vfs/vfs.h"
 #include "malloc.h"
 #include "string.h"
 #include "threads.h"
