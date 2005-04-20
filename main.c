@@ -209,6 +209,7 @@ static void floppy_change(u8 drive){
 	drivereg_request floppyrequest;
 	floppyrequest.device_handler = mainfloppy;
 	floppyrequest.did = (drive << 4);
+	floppyrequest.ownfs = 0;
 	
 	send_ipc(vfs, CODE_vfs_add_drive, &floppyrequest, sizeof(drivereg_request), NULL, 0);
 	
