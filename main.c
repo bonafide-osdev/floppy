@@ -200,7 +200,7 @@ static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 static void floppy_change(u8 drive){
 	if(floppys[drive].did != 0xffff){
 		u32 olddid = floppys[drive].did;	// (the VFS reads 4 bytes)
-		send_ipc(vfs, CODE_vfs_remove_drive, &olddid, 4, NULL, 0);
+		send_ipc(vfs, VFS_dev_remove_dev, &olddid, 4, NULL, 0);
 	}
 	
 	floppys[drive].needcalibrate = true;
@@ -211,10 +211,10 @@ static void floppy_change(u8 drive){
 	floppyrequest.did = (drive << 4);
 	floppyrequest.ownfs = 0;
 	
-	send_ipc(vfs, CODE_vfs_add_drive, &floppyrequest, sizeof(drivereg_request), NULL, 0);
+	send_ipc(vfs, VFS_dev_add_dev, &floppyrequest, sizeof(drivereg_request), NULL, 0);
 	
 	floppys[drive].did = floppyrequest.did;
-	send_ipc(vfs, CODE_vfs_detect_fs, &floppyrequest.did, 4, NULL, 0);
+	send_ipc(vfs, VFS_dev_detect_fs, &floppyrequest.did, 4, NULL, 0);
 }
 
 
