@@ -195,6 +195,14 @@ static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 	wait_for_irq(6);
 
 	//dprintf("read: irq recieved...\n");
+	
+	ST0 = floppy_inb();
+	ST1 = floppy_inb();
+	ST2 = floppy_inb();
+	floppys[currfloppy].currcyl = floppy_inb();
+	floppy_inb();
+	floppy_inb();
+	floppy_inb();
 }
 
 static void floppy_change(u8 drive){
@@ -298,11 +306,6 @@ void entry(void){
 	u8 sector, cylinder, head;
 	while(1){
 		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
-		
-		// WARNING: hack
-		fdreset();	//HUGE hack
-		// fix this SOON
-		// yuck yuck yuck
 		
 		if(code == CODE_disk_read){		//read command
 			u32 drive = request.did >> 4;
