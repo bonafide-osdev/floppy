@@ -323,6 +323,7 @@ void entry(void){
 				send_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
 				continue;
 			}
+			dprintf("Floppy using drive %u\n", (unsigned)drive);
 			floppys[drive].inuse = true;
 			
 			if(!(floppys[drive].motoron)){
@@ -372,6 +373,7 @@ void entry(void){
 			floppys[drive].motoroffdelay = 3;   //give 3 seconds delay
 			floppys[drive].inuse = false;
 			
+			dprintf("Finished request\n");
 		}else{
 			char dumb_name[16];
 			get_thread_name(sender, dumb_name, sizeof(dumb_name));
