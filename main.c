@@ -303,18 +303,19 @@ void entry(void){
 		floppy_change(0);
 	}
 	
-	// A write's sector comes as its request's shared memory (svn r722)
-	unsigned char *buffer = virt_alloc(512);
-	if(buffer == NULL){
-		error("floppy: no memory for the write buffer\n");
-	}
+	// A write's sector follows its request, copied (svn r723)
+	static unsigned char buffer[512];
 
 	u8 sector, cylinder, head;
 	while(1){
-		receive_ipc(&sender, &code, &request, sizeof(struct block_request), buffer, 512);
+		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
 		
 		if(code == CODE_disk_read || code == CODE_disk_write){
 			bool write = code == CODE_disk_write;
+			if(write){
+				// (taken first, so it isn't left to be read as a request)
+				receive_ipc_from(sender, NULL, buffer, sizeof(buffer), NULL, 0);
+			}
 			u32 drive = request.did >> 4;
 			// (one sector at a time: writes check, as reads have always taken one)
 			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0 ||
