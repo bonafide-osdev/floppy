@@ -176,7 +176,7 @@ static bool seek(bool head, u8 cyl){
 
 static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 	if(write){
-		floppy_outb(0x65);
+		floppy_outb(0x45);	// (MFM write: 0x65 set the skip bit, which writes don't have)
 	}else{
 		floppy_outb(0x66);
 	}
@@ -303,13 +303,22 @@ void entry(void){
 		floppy_change(0);
 	}
 	
+	// A write's sector comes as its request's shared memory (svn r722)
+	unsigned char *buffer = virt_alloc(512);
+	if(buffer == NULL){
+		error("floppy: no memory for the write buffer\n");
+	}
+
 	u8 sector, cylinder, head;
 	while(1){
-		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
+		receive_ipc(&sender, &code, &request, sizeof(struct block_request), buffer, 512);
 		
-		if(code == CODE_disk_read){		//read command
+		if(code == CODE_disk_read || code == CODE_disk_write){
+			bool write = code == CODE_disk_write;
 			u32 drive = request.did >> 4;
-			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0){
+			// (one sector at a time: writes check, as reads have always taken one)
+			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0 ||
+				(write && request.nbsector != 1)){
 				send_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
 				continue;
 			}
@@ -337,52 +346,35 @@ void entry(void){
 			
 			dma_area floppydma = create_dma_area(512);
 			
-			start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
+			if(write){
+				// (svn's pointed the area at the buffer, which the DMA
+				// doesn't read, with the transfer the wrong way)
+				memcpy(floppydma.buffer, buffer, 512);
+				start_dma(floppydma, 2, 0x4A, 512);	// single transfers, memory to device
+			}else{
+				start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
+			}
 			
-			doreadwrite(0, head, cylinder, sector);
+			doreadwrite(write, head, cylinder, sector);
 			
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
-			send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
+			if(write){
+				send_ipc(sender, 1, NULL, 0, NULL, 0);
+			}else{
+				// (svn r722 sent it as shared memory, where disk_read doesn't look)
+				send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
+			}
 			
 			destroy_dma_area(floppydma);
 			
 			floppys[drive].motoroffdelay = 3;   //give 3 seconds delay
 			floppys[drive].inuse = false;
 			
-		}else if(code == CODE_disk_write){		//write command
-		
-			dprintf("write not done!\n");
-			send_ipc(sender, 0, NULL, 0, NULL, 0);	// (so the writer doesn't wait for ever)
-		/*
-			startmotor(code-4);
-			
-			sector = (lba % tracksize[floppys[currfloppy].type])+1;
-			cylinder = (lba / tracksize[floppys[currfloppy].type]) / numheads;
-			head = (lba / tracksize[floppys[currfloppy].type]) % numheads;
-			
-			dma_area floppydma = create_dma_area(512);
-			
-			receive_ipc_from(sender, NULL, floppydma.buffer, 512, NULL, 0);
-			
-			recalibrate();
-			seek(head, cylinder);
-			
-			start_dma(floppydma, 2, 0x54, 512);
-			
-			doreadwrite(1, head, cylinder, sector);
-			
-			wait_for_dma(floppydma);		//wait for transfer to end
-			
-			send_ipc(sender, 1, NULL, 0, NULL, 0);
-			
-			destroy_dma_area(floppydma);
-			
-			stopmotor(code);*/
 		}else{
 			char dumb_name[16];
 			get_thread_name(sender, dumb_name, sizeof(dumb_name));
-			dprintf("Floppy: Unknown IPC code (0x%x) from %s\n", (int)code, dumb_name);
+			dprintf("Floppy: Unknown IPC code (0x%x) from %s\n", (unsigned)code, dumb_name);
 			send_ipc(sender, 0, NULL, 0, NULL, 0);
 		}
 	}
