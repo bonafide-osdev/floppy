@@ -25,8 +25,7 @@ static const u8 gapsize[6] = {0, 42, 42, 27, 27, 27};
 
 #define numheads 2		//assume double density
 
-static thread_num vfs;
-static thread_num mainfloppy;
+static pid_t vfs;
 
 typedef struct{
 	u8 type;
@@ -208,21 +207,20 @@ static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
 static void floppy_change(u8 drive){
 	if(floppys[drive].did != 0xffff){
 		u32 olddid = floppys[drive].did;	// (the VFS reads 4 bytes)
-		send_ipc(vfs, VFS_dev_remove_dev, &olddid, 4, NULL, 0);
+		post_ipc(vfs, VFS_dev_remove_dev, &olddid, 4, NULL, 0);
 	}
 	
 	floppys[drive].needcalibrate = true;
 	floppys[drive].currcyl = 0xff;
 	
 	drivereg_request floppyrequest;
-	floppyrequest.device_handler = mainfloppy;
 	floppyrequest.did = (drive << 4);
 	floppyrequest.ownfs = 0;
 	
-	send_ipc(vfs, VFS_dev_add_dev, &floppyrequest, sizeof(drivereg_request), NULL, 0);
+	post_ipc(vfs, VFS_dev_add_dev, &floppyrequest, sizeof(drivereg_request), NULL, 0);
 	
 	floppys[drive].did = floppyrequest.did;
-	send_ipc(vfs, VFS_dev_detect_fs, &floppyrequest.did, 4, NULL, 0);
+	post_ipc(vfs, VFS_dev_detect_fs, &floppyrequest.did, 4, NULL, 0);
 }
 
 
@@ -265,7 +263,6 @@ void entry(void){
 	set_ipc_name("DISK-FLOPPY");
 	
 	vfs = get_vfs();
-	mainfloppy = who_am_i();
 	
 	grab_ioports(0x70, 2);
 	
@@ -295,8 +292,6 @@ void entry(void){
 	
 
 	
-	u32 code;
-	thread_num sender;
 	struct block_request request;
 	
 	if(floppys[0].type != 0){
@@ -308,19 +303,23 @@ void entry(void){
 
 	u8 sector, cylinder, head;
 	while(1){
-		receive_ipc(&sender, &code, &request, sizeof(struct block_request), NULL, 0);
+		struct ipc_mesg ipc_in = { .to = INVALID_PID, .copy_data = &request, .copy_length = sizeof(struct block_request) };
+		receive_ipc(&ipc_in);
+		pid_t sender = ipc_in.to;
+		u32 code = ipc_in.message;
 		
 		if(code == CODE_disk_read || code == CODE_disk_write){
 			bool write = code == CODE_disk_write;
 			if(write){
 				// (taken first, so it isn't left to be read as a request)
-				receive_ipc_from(sender, NULL, buffer, sizeof(buffer), NULL, 0);
+				struct ipc_mesg data = { .to = sender, .copy_data = buffer, .copy_length = sizeof(buffer) };
+				receive_ipc(&data);
 			}
 			u32 drive = request.did >> 4;
 			// (one sector at a time: writes check, as reads have always taken one)
 			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0 ||
 				(write && request.nbsector != 1)){
-				send_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
+				post_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
 				continue;
 			}
 			dprintf("Floppy using drive %u\n", (unsigned)drive);
@@ -362,10 +361,10 @@ void entry(void){
 			wait_for_dma(floppydma);		//wait for transfer to end
 			
 			if(write){
-				send_ipc(sender, 1, NULL, 0, NULL, 0);
+				post_ipc(sender, 1, NULL, 0, NULL, 0);
 			}else{
 				// (svn r722 sent it as shared memory, where disk_read doesn't look)
-				send_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
+				post_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
 			}
 			
 			destroy_dma_area(floppydma);
@@ -375,10 +374,8 @@ void entry(void){
 			
 			dprintf("Finished request\n");
 		}else{
-			char dumb_name[16];
-			get_thread_name(sender, dumb_name, sizeof(dumb_name));
-			dprintf("Floppy: Unknown IPC code (0x%x) from %s\n", (unsigned)code, dumb_name);
-			send_ipc(sender, 0, NULL, 0, NULL, 0);
+			dprintf("Floppy: Unknown IPC code (0x%x) from process %i\n", (unsigned)code, sender);
+			post_ipc(sender, 0, NULL, 0, NULL, 0);
 		}
 	}
 }
