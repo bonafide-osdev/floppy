@@ -1,381 +1,146 @@
-/*******************************************************************
- ** A floppy driver (read only) designed for bfos                 **
- **                                                               **
- ** Contains 2 hacks, due to buggy DMA code (nick's fault), and   **
- ** other other DMA issues (my fault).                            **
- ** Works fine, but slowly                                        **
- **                                                               **
- ** By John Hawthorn                                              **
- *******************************************************************/
+//              ---- main.c ----
+// this source code (making up part of the floppy driver)
+// is copyright 2008 John Hawthorn and ScottNZ LTD, ALL RIGHTS RESERVED
+// this code is covered by the BGL (BFOS Global License)
 
-#include "io.h"
-#include "os.h"
-#include "locks.h"
-#include "dma.h"
-#include "diag.h"
-#include "vfs/vfs.h"
-#include "malloc.h"
-#include "string.h"
-#include "threads.h"
-#include "block.h"
+#include "stdio.h"
+#include "sys/os.h"
+#include "extra/threads.h"
+#include "devmgr/devmgr.h"
+#include "vfs/disk.h"
 
-static const u8 __attribute__((unused)) transferrate[6] = {0, 2, 0, 1, 0, 3};
-static const u8 tracksize[6] = {0, 9, 15, 9, 18, 18};   //not sure about the last ones...
-static const u8 gapsize[6] = {0, 42, 42, 27, 27, 27};
+#include "floppy.h"
 
-#define numheads 2		//assume double density
+// Each disk that's put in a drive has an id of its own, so that VFS and FS drivers
+// can't get another one's blocks
+#define DISK_ID(drive, number) (((number) << 8) | (drive))
 
-static pid_t vfs;
+// Any of the packets that devmgr or VFS sends
+union packet {
+	devmgr_packet header; // (VFS's is the same)
+	devmgr_driver_engine_connect engine;
+	vfs_disk_read read;
+	vfs_disk_fs_driver fs;
+	char data[4096];
+};
 
-typedef struct{
-	u8 type;
-	u16 did;
-	u8 currcyl;
-	bool needcalibrate;
-	bool motoron;
-	bool inuse;
-	u8 motoroffdelay;
-} floppy_t;
+static cap_id vfs = { 0 }; // (once it has us)
 
-static u8 currfloppy;
+static struct disk {
+	u32 id;
+	u32 blocks; // (0: there isn't one)
+} disks[DRIVES];
 
-static u8 DOR;
-static u8 ST0;
-static u8 __attribute__((unused)) ST1;
-static u8 __attribute__((unused)) ST2;
-
-// some systems support four
-// The controller has 4 drives (the CMOS only reports the first 2)
-static floppy_t floppys[4];
-
-static bool floppy_outb(u8 output) {
-	for(int x = 0; x < 50; x++) {
-		if((inportb(0x3F4) & 0xc0) == 0x80) {
-			thread_sleep(10);
-			outportb(0x3F5, output);
-			return true;
-		}
-		//thread_sleep(10);
-		yield();///yield();
+static void tell_vfs(const struct disk *disk){
+	const vfs_disk_register vdr = {
+		.header = { VFS_DISK_REGISTER, sizeof(vdr) - sizeof(vfs_packet) },
+		.localid = disk->id,
+		.block_size = SECTOR,
+		.blocks = disk->blocks,
+		.readable = true,
+		.writable = false, // (nothing can ask for that yet)
+	};
+	if(vfs.id != 0 && disk->blocks != 0 && !ipc_reply(vfs, (void *)&vdr, sizeof(vdr), NULL, 0)){
+		printf("Floppy: couldn't talk to VFS\n");
 	}
-	dprintf("\n***FLOPPY ERROR***\ncannot send:%x\n", output);
-	return false;
 }
 
-static u8 floppy_inb(void){
-	for(int x = 0; x < 50; x++){
-		if((inportb(0x3f4) & 0xd0) == 0xd0){
-			thread_sleep(10);
-			return inportb(0x3f5);
-		}
-		//thread_sleep(10);
-		yield();
+// See what's in a drive
+static void find_disk(u32 drive){
+	static u32 number = 0;
+	disks[drive] = (struct disk){ DISK_ID(drive, ++number), fdc_blocks(drive) };
+	if(disks[drive].blocks != 0){
+		printf("Floppy: drive %u has a disk (%u KiB)\n", (unsigned)drive, (unsigned)(disks[drive].blocks * SECTOR / 1024));
 	}
-	dprintf("\n***FLOPPY ERROR***\ncannot recieve\n");
-	return 0xff;
-} 
-
-static void getinterupt_status(void){
-	floppy_outb(0x08);
-	ST0 = floppy_inb();
-	//printf("ST0 = 0x%x\n", ST0);
-	floppys[currfloppy].currcyl = floppy_inb();
 }
 
-static void fd_configure(void){
-	floppy_outb(0x13);//i have no idea about these
-	floppy_outb(0x00);   
-	floppy_outb(0x51);
-	floppy_outb(0x00);
-}
-		
-static void fdreset(void){
-	for(int i = 0; i < 2; i++){
-		floppys[i].motoron = false;
-		floppys[i].needcalibrate = true;
-		floppys[i].currcyl = 0xff;
+// (An FS driver only has a cap for us if VFS gave it one)
+static void read_blocks(cap_id from, const vfs_disk_read *vdr){
+	static union {
+		vfs_disk_read_reply reply;
+		char data[sizeof(vfs_disk_read_reply) + VFS_DISK_READ_MAX];
+	} r;
+	u32 count = vdr->count, drive = vdr->localid & 0xFF;
+	bool changed = false;
+	if(drive >= DRIVES || disks[drive].id != vdr->localid || count > VFS_DISK_READ_MAX / SECTOR
+	   || vdr->block >= disks[drive].blocks || count > disks[drive].blocks - vdr->block){
+		count = 0;
+	}else if(!fdc_same_disk(drive)){
+		changed = true;
+		count = 0;
+	}else if(!fdc_read(drive, vdr->block, count, r.reply.data)){
+		printf("Floppy: couldn't read block %u of drive %u\n", (unsigned)vdr->block, (unsigned)drive);
+		count = 0;
 	}
-	
-	DOR = 0x0c;
-	outportb(0x3f2, 0x08);
-	outportb(0x3f2, DOR);
-	wait_for_irq(6);
-	
-	for(int i = 0; i < 4; i++){
-		floppy_outb(0x08);
-		floppy_inb();
-		floppy_inb();
+	size_t size = sizeof(r.reply) + count * SECTOR;
+	r.reply.header = (vfs_packet){ VFS_DISK_READ, size - sizeof(vfs_packet) };
+	r.reply.localid = vdr->localid;
+	r.reply.uid = vdr->uid;
+	r.reply.count = count;
+	if(!ipc_reply(from, &r, size, NULL, 0)){
+		printf("Floppy: couldn't answer a read\n");
 	}
-	
-	fd_configure();
-	
-	floppy_outb(0x03);//yield();
-	floppy_outb(0xdf);//yield();
-	floppy_outb(0x02);yield();
-}
-
-static void startmotor(u8 drive){
-	//while((inportb(0x3f4) & 0xc0) == 0x80) yield();
-	currfloppy = drive;
-	//start motor and select drive
-	floppys[drive].motoron = true;
-	DOR = (DOR | (0x10 << drive) | drive);
-	outportb(0x3f2, DOR);
+	if(changed){
+		printf("Floppy: drive %u's disk has been changed\n", (unsigned)drive);
+		find_disk(drive);
+		tell_vfs(&disks[drive]);
+	}
 }
 
-static void stopmotor(u8 drive){
-	DOR = (DOR & ~(0x3 | (0x10 << (drive))));
-	floppys[drive].motoron = false;
-	outportb(0x3f2, DOR);
-	currfloppy = 0xFF;
-}
-
-static bool recalibrate(void){
-	floppys[currfloppy].currcyl = 0xFF;
-	while (floppys[currfloppy].currcyl != 0) {
-		floppy_outb(7);
-		floppy_outb(currfloppy);
-		
-		getinterupt_status();
-		
-		while(!(ST0 & 0x20)){
-			if(ST0 & 0x10){
-				dprintf("Recalibrate failed, STO=0x%x\n", ST0);
-				return false;
-			}
-			yield();//yield();yield();yield();yield();
-			getinterupt_status();
-		}
-	}
-	return true;
-}
-
-static bool seek(bool head, u8 cyl){
-	while(floppys[currfloppy].currcyl != cyl){
-		
-		floppy_outb(0xf);
-		floppy_outb(currfloppy | (head << 3));
-		floppy_outb(cyl);
-		wait_for_irq(6);
-		
-		getinterupt_status();
-				
-		while(!(ST0 & 0x20)){
-			if(ST0 & 0x10){
-				dprintf("Seek failed, STO=0x%x\n", ST0);
-				return false;
-			}
-			yield();//yield();yield();yield();yield();
-			getinterupt_status();
-		}
-	}
-	
-	return true;
-}
-
-static void doreadwrite(bool write, bool head, u8 cyl, u8 sect){
-	if(write){
-		floppy_outb(0x45);	// (MFM write: 0x65 set the skip bit, which writes don't have)
-	}else{
-		floppy_outb(0x66);
-	}
-	floppy_outb(currfloppy | (head << 2));
-	floppy_outb(cyl);
-	floppy_outb(head);
-	floppy_outb(sect);
-	
-	floppy_outb(2);  //512
-	floppy_outb(tracksize[floppys[currfloppy].type]);
-	floppy_outb(gapsize[floppys[currfloppy].type]);
-	floppy_outb(0xff);
-
-	//dprintf("read: waiting for irq...\n");
-	
-	wait_for_irq(6);
-
-	//dprintf("read: irq recieved...\n");
-	
-	ST0 = floppy_inb();
-	ST1 = floppy_inb();
-	ST2 = floppy_inb();
-	floppys[currfloppy].currcyl = floppy_inb();
-	floppy_inb();
-	floppy_inb();
-	floppy_inb();
-}
-
-static void floppy_change(u8 drive){
-	if(floppys[drive].did != 0xffff){
-		u32 olddid = floppys[drive].did;	// (the VFS reads 4 bytes)
-		post_ipc(vfs, VFS_dev_remove_dev, &olddid, 4, NULL, 0);
-	}
-	
-	floppys[drive].needcalibrate = true;
-	floppys[drive].currcyl = 0xff;
-	
-	drivereg_request floppyrequest;
-	floppyrequest.did = (drive << 4);
-	floppyrequest.ownfs = 0;
-	
-	post_ipc(vfs, VFS_dev_add_dev, &floppyrequest, sizeof(drivereg_request), NULL, 0);
-	
-	floppys[drive].did = floppyrequest.did;
-	post_ipc(vfs, VFS_dev_detect_fs, &floppyrequest.did, 4, NULL, 0);
-}
-
-
-// (not started since svn r453: the motor stays on, and changes aren't looked for)
-__attribute__((unused)) static void floppy_check_thread(void){
-	if(floppys[0].type != 0){
-		floppy_change(0);
-	}
-	if(floppys[1].type != 0){
-		floppy_change(1);
-	}
-	
+static void idle(void *unused){
+	(void)unused;
 	while(1){
-		thread_sleep(100);  //make this larger later
-		//dprintf("floppy: 1 secs up\n");
-		
-		for(int i = 0; i < 2; i++){
-			if((!(floppys[i].inuse)) && floppys[i].type){
-				if(floppys[i].motoroffdelay){
-					floppys[i].motoroffdelay--;
-				}else if(floppys[i].motoron){
-					dprintf("stopping motor\n");
-					stopmotor(i);
-				}else{
-					//the floppy shouldn't be in use
-					startmotor(i);
-					if(inportb(0x3f7) & 0x80){
-						dprintf("floppy change, drive %i\n", i);
-						//floppy_change(0);
-					}
-					stopmotor(i);
-				}
-			}
-		}
+		thread_sleep(1000);
+		fdc_idle();
 	}
 }
 
-
-void entry(void){
-	set_ipc_name("DISK-FLOPPY");
-	
-	vfs = get_vfs();
-	
-	grab_ioports(0x70, 2);
-	
-	outportb(0x70, 0x10);
-	u8 temp = inportb(0x71);
-	
-	release_ioports(0x70, 2);
-	
-	if(temp == 0){	
-		dprintf("Floppy: No floppys found\n");
-		return;
+static bool start(void){
+	if(!dma_init()){
+		printf("Floppy: there's no memory for DMA\n"); // (NPM can't give it any)
+		return false;
 	}
-	
-	floppys[0].type = (temp >> 4) & 0xF;
-	floppys[0].did = 0xffff;
-	floppys[1].type = temp & 0xF;
-	floppys[1].did = 0xffff;
-	
-	grab_ioports(0x3F0, 8);
-	//grab_ioports(0x370, 8); //secondary address, currently unused
-	
-	fdreset();
-	
-	yield();yield();yield();//yield();yield();yield();yield();yield();
-	
-	//create_thread(&floppy_check_thread, 1024, NULL);
-	
-
-	
-	struct block_request request;
-	
-	if(floppys[0].type != 0){
-		floppy_change(0);
+	if(!fdc_init()){
+		printf("Floppy: there aren't any drives\n");
+		return false;
 	}
-	
-	// A write's sector follows its request, copied (svn r723)
-	static unsigned char buffer[512];
+	bool any = false;
+	for(u32 i = 0; i < DRIVES; i++){
+		find_disk(i);
+		any = any || disks[i].blocks != 0;
+	}
+	if(!any){
+		printf("Floppy: there's no disk\n");
+	}
+	create_thread(idle, NULL, 0x4000);
+	return any;
+}
 
-	u8 sector, cylinder, head;
-	while(1){
-		struct ipc_mesg ipc_in = { .to = INVALID_PID, .copy_data = &request, .copy_length = sizeof(struct block_request) };
-		receive_ipc(&ipc_in);
-		pid_t sender = ipc_in.to;
-		u32 code = ipc_in.message;
-		
-		if(code == CODE_disk_read || code == CODE_disk_write){
-			bool write = code == CODE_disk_write;
-			if(write){
-				// (taken first, so it isn't left to be read as a request)
-				struct ipc_mesg data = { .to = sender, .copy_data = buffer, .copy_length = sizeof(buffer) };
-				receive_ipc(&data);
+int main(void){
+	if(!devmgr_driv_init("Floppy", "DISK", "STORAGE")){
+		printf("Floppy: FAILED TO INIT DevMgr\n");
+		return 1;
+	}
+	if(start() && devmgr_dev_add_nonPnP(1) == 0){
+		printf("Floppy: devmgr doesn't want the drives\n");
+	}
+	while(1){ // (loader and devmgr have caps for it, so it can't end)
+		static union packet p;
+		cap_id from = { CAP_ALL };
+		size_t size = ipc_recv(&from, &p, sizeof(p), NULL, 0, true);
+		if(size == 0){
+			yield(); // (NPM's doesn't wait)
+		}else if(from.id == devmgr_get_cap().id && size == sizeof(p.engine) && p.header.type == DEVMGR_DRIVER_ENGINE_CONNECT){
+			vfs = p.engine.cap;
+			for(u32 i = 0; i < DRIVES; i++){
+				tell_vfs(&disks[i]);
 			}
-			u32 drive = request.did >> 4;
-			// (one sector at a time: writes check, as reads have always taken one)
-			if(drive >= sizeof(floppys) / sizeof(floppys[0]) || floppys[drive].type == 0 ||
-				(write && request.nbsector != 1)){
-				post_ipc(sender, 0, NULL, 0, NULL, 0);	// no such drive
-				continue;
-			}
-			dprintf("Floppy using drive %u\n", (unsigned)drive);
-			floppys[drive].inuse = true;
-			
-			if(!(floppys[drive].motoron)){
-				startmotor(drive);
-				yield();//yield();yield();yield();
-			}
-			
-			
-			sector = (request.sector % tracksize[floppys[currfloppy].type])+1;
-			cylinder = (request.sector / tracksize[floppys[currfloppy].type]) / numheads;
-			head = (request.sector / tracksize[floppys[currfloppy].type]) % numheads;
-			
-			if(floppys[drive].needcalibrate){
-				recalibrate();
-			}
-			
-			if(floppys[drive].currcyl != cylinder){
-				seek(head, cylinder);
-			}
-			
-			outportb(0x3f7, 0);
-			
-			dma_area floppydma = create_dma_area(512);
-			
-			if(write){
-				// (svn's pointed the area at the buffer, which the DMA
-				// doesn't read, with the transfer the wrong way)
-				memcpy(floppydma.buffer, buffer, 512);
-				start_dma(floppydma, 2, 0x4A, 512);	// single transfers, memory to device
-			}else{
-				start_dma(floppydma, 2, 0x46, 512);	// single transfers, device to memory
-			}
-			
-			doreadwrite(write, head, cylinder, sector);
-			
-			wait_for_dma(floppydma);		//wait for transfer to end
-			
-			if(write){
-				post_ipc(sender, 1, NULL, 0, NULL, 0);
-			}else{
-				// (svn r722 sent it as shared memory, where disk_read doesn't look)
-				post_ipc(sender, 1, floppydma.buffer, 512, NULL, 0);
-			}
-			
-			destroy_dma_area(floppydma);
-			
-			floppys[drive].motoroffdelay = 3;   //give 3 seconds delay
-			floppys[drive].inuse = false;
-			
-			dprintf("Finished request\n");
+		}else if(size == sizeof(p.read) && p.header.type == VFS_DISK_READ){
+			read_blocks(from, &p.read);
+		}else if(size == sizeof(p.fs) && p.header.type == VFS_DISK_FS_DRIVER){
+			printf("Floppy: an FS driver has disk 0x%x\n", (unsigned)p.fs.localid);
 		}else{
-			dprintf("Floppy: Unknown IPC code (0x%x) from process %i\n", (unsigned)code, sender);
-			post_ipc(sender, 0, NULL, 0, NULL, 0);
+			printf("Floppy: not sure what to do with 0x%x (%u bytes)\n", (unsigned)p.header.type, (unsigned)size);
 		}
 	}
 }
