@@ -399,5 +399,9 @@ bool fdc_init(void){
 			printf("Floppy: can't use drive %u, which is type %u\n", (unsigned)i, type);
 		}
 	}
-	return any && create_thread(count_irqs, NULL, 0x4000).id != 0 && reset();
+	if(!any || create_thread(count_irqs, NULL, 0x4000).id == 0){
+		return false;
+	}
+	// (the first interrupt's lost if that thread isn't waiting yet: they're off until something is)
+	return reset() || reset();
 }
