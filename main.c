@@ -1,7 +1,7 @@
 //              ---- main.c ----
 // this source code (making up part of the floppy driver)
-// is copyright 2008 John Hawthorn and ScottNZ LTD, ALL RIGHTS RESERVED
-// this code is covered by the BGL (BFOS Global License)
+// is copyright 2026 Scott Parlane
+// SPDX-License-Identifier: GPL-3.0-only
 
 #include "stdio.h"
 #include "sys/os.h"
